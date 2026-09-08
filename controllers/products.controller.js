@@ -29,6 +29,7 @@ const Customer = require("../models/Customer");
 const Udhar = require("../models/Udhar");
 const moment = require("moment");
 const { bucket, db: firebaseDb } = require("../firebase");
+const { formatSecondHandProduct } = require("../utils/second-hand");
 const Voucher = mongoose.model(
   "Vouchertable",
   new mongoose.Schema(),
@@ -831,8 +832,10 @@ exports.getProductsByDate = (req, res, next) => {
         },
         orders: { $sum: 1 },
         total_value: { $sum: "$products1.price" },
+        total_profit: { $sum: "$products1.product_p" },
         total_quantity: { $sum: "$products1.quantity" },
         type: { $first: "$products1.product" },
+        category: { $first: "$products1.category" },
         is2H: { $first: "$products1.is2H" },
         is3H: { $first: "$products1.is3H" },
       },
@@ -844,7 +847,9 @@ exports.getProductsByDate = (req, res, next) => {
       if (newData.length > 0) {
         newData = result.map((doc) => {
           let productType;
-          if (doc.type === "1") {
+          if (doc.category) {
+            productType = doc.category;
+          } else if (doc.type === "1") {
             productType = "iPhone";
           } else if (doc.type === "2") {
             productType = "Watch";
@@ -857,6 +862,7 @@ exports.getProductsByDate = (req, res, next) => {
             variant: doc._id.variants,
             totalOrders: doc.orders,
             totalValue: doc.total_value,
+            totalProfit: doc.total_profit || 0,
             totalQuantity: doc.total_quantity,
             type: productType,
             is2H: doc.is2H || false,
@@ -1095,7 +1101,7 @@ exports.printPDF = async (req, res, next) => {
         time: new Date(doc?.created)?.toLocaleTimeString("en-IN", {
           timeZone: "Asia/Kolkata",
         }),
-        products: [`${doc?.phone} (${doc?.storage}) - ${doc?.condition}`],
+        products: [`${formatSecondHandProduct(doc)} - ${doc?.condition || ""}`],
         ctipin: doc?.imei,
         // numeric values
         cash: isCash ? amt : 0,

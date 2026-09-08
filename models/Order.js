@@ -12,6 +12,7 @@ var orderSchema = mongoose.Schema({
       quantity: Number,
       vou: Number,
       product: String,
+      category: String,
       details: String,
       price: Number,
       my_price: Number,
