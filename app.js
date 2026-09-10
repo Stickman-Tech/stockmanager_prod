@@ -8,6 +8,7 @@ const cors = require("cors");
 
 const productRoutes = require("./routes/products");
 const inventoryRoutes = require("./routes/inventory");
+const invoiceMailRoutes = require("./routes/invoice-mail");
 const { sendSummaryReport } = require("./controllers/products.controller");
 
 const PORT = process.env.PORT || 3001;
@@ -43,6 +44,7 @@ app.use((req, res, next) => {
 
 app.use(productRoutes);
 app.use(inventoryRoutes);
+app.use(invoiceMailRoutes);
 
 app.get("/send-summary-report", async (req, res, next) => {
   await sendSummaryReport();
