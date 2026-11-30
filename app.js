@@ -47,6 +47,9 @@ app.use(inventoryRoutes);
 app.use(invoiceMailRoutes);
 
 app.get("/send-summary-report", async (req, res, next) => {
+  if (process.env.INVENTORY_LOCAL_TEST === "true") {
+    return res.json({ success: true });
+  }
   await sendSummaryReport();
   return res.json({ success: true });
 });

@@ -1,3 +1,5 @@
+const mongoose = require("mongoose");
+const scan = require("../utils/scan-inventory");
 const iPhones1 = require("../models/iPhones");
 const iWatches1 = require("../models/iWatches");
 const iPods1 = require("../models/iPods");
@@ -23,6 +25,19 @@ const getSchema = (sunil, alt, threeH, type) => {
   }
 };
 
+const catalogKey = (value) => String(value || "Default").trim().toLowerCase();
+
+async function guardCatalogStock(threeH, oldName, nextName, type, variants, session) {
+  const db = mongoose.connection.db;
+  if (await scan.mode(db) !== "scan") return;
+  const rows = await scan.collections(db).units.find({ threeH, removed: { $ne: true } }, { session }).toArray();
+  const variantsLeft = new Set((variants || []).map((variant) => catalogKey(type === "iWatch"
+    ? variant.size + " - " + variant.type : variant.storage)));
+  const blocked = rows.some((row) => catalogKey(row.name) === catalogKey(oldName) &&
+    (nextName !== oldName || (type !== "iPod" && !variantsLeft.has(catalogKey(row.variant)))));
+  if (blocked) throw scan.inventoryError("This change would strand Scan stock. Keep the current model and variants.");
+}
+
 exports.addProduct = async (req, res, next) => {
   try {
     const { type, basic, variants, target } = req.body;
@@ -37,11 +52,15 @@ exports.addProduct = async (req, res, next) => {
         type === "iPhone" ? iPhones4 : type === "iPod" ? iPods4 : iWatches4;
 
     const isSyncAll = !target || target === "sync_all";
+    const scanManaged = await scan.mode(mongoose.connection.db) !== "legacy";
+    const stockFields = ({ quantity, isInStock, ...catalog }) => catalog;
+    const scanBasic = scanManaged ? { ...stockFields(basic), ...(type === "iPod" ? { quantity: 0 } : {}) } : basic;
+    const scanVariants = scanManaged ? variants?.map((variant) => ({ ...stockFields(variant), quantity: 0 })) : variants;
 
     if (isSyncAll || target === "main") {
       let doc = new Schema({
-        ...basic,
-        variants: variants,
+        ...scanBasic,
+        variants: scanVariants,
       });
       await doc.save();
     }
@@ -64,8 +83,8 @@ exports.addProduct = async (req, res, next) => {
 
     if (isSyncAll || target === "threeH") {
       let doc4 = new Schema4({
-        ...basic,
-        variants: variants,
+        ...scanBasic,
+        variants: scanVariants,
       });
       await doc4.save();
     }
@@ -79,7 +98,33 @@ exports.addProduct = async (req, res, next) => {
   }
 };
 
-exports.editProduct = async (req, res, next) => {
+function catalogMutation(handler) {
+  return async (req, res, next) => {
+    const connection = mongoose.connection;
+    try {
+      if (await scan.mode(connection.db) !== "scan") return await handler(req, res, next);
+      const session = await connection.startSession();
+      try {
+        let payload;
+        await session.withTransaction(async () => {
+          const lock = await scan.collections(connection.db).config.updateOne(
+            { _id: "stock", mode: "scan" }, { $inc: { revision: 1 } }, { session },
+          );
+          if (!lock.matchedCount) throw scan.inventoryError("Inventory mode changed. Retry this update.");
+          await handler(req, { json: (body) => { payload = body; } }, (error) => { throw error; }, session);
+        });
+        return res.json(payload);
+      } finally {
+        await session.endSession();
+      }
+    } catch (error) {
+      error.statusCode ||= 500;
+      next(error);
+    }
+  };
+}
+
+exports.editProduct = catalogMutation(async (req, res, next, session) => {
   try {
     const { type, basic = {}, variants = [], id, alt, sunil, threeH, syncAll } = req.body;
 
@@ -99,13 +144,26 @@ exports.editProduct = async (req, res, next) => {
       type === "iPhone" ? iPhones4 : type === "iPod" ? iPods4 : iWatches4;
 
     // --- Fetch old product to get its pre-update name ---
-    const oldProduct = await Schema.findById(id);
+    const oldProduct = await Schema.findById(id).session(session || null);
     if (!oldProduct) {
       const err = new Error("Product not found");
       err.statusCode = 404;
       throw err;
     }
     const oldName = oldProduct.name;
+    const scanManaged = await scan.mode(mongoose.connection.db) !== "legacy";
+    const catalogOnly = ({ quantity, isInStock, ...catalog }) => catalog;
+    const stockFrom = (current) => ({ quantity: current?.quantity ?? 0, isInStock: current?.isInStock });
+    const scanTarget = threeH || (!alt && !sunil);
+    if (scanTarget) await guardCatalogStock(Boolean(threeH), oldName, basic.name ?? oldName, type, variants, session);
+    if (syncAll && !alt && !sunil && !threeH) await guardCatalogStock(true, oldName, basic.name ?? oldName, type, variants, session);
+    const saveBasic = scanManaged && scanTarget ? catalogOnly(basic) : basic;
+    const saveVariants = scanManaged && scanTarget ? variants.map((variant) => ({
+      ...catalogOnly(variant),
+      ...stockFrom(oldProduct.variants?.find((old) =>
+        type === "iPhone" ? old.storage === variant.storage : old.type === variant.type && old.size === variant.size
+      )),
+    })) : variants;
 
     // --- Update Target Inventory by _id ---
     const sch1 = await Schema.findByIdAndUpdate(
@@ -113,10 +171,10 @@ exports.editProduct = async (req, res, next) => {
       {
         $set:
           type === "iPod"
-            ? { ...basic }
-            : { ...basic, variants },
+            ? { ...saveBasic }
+            : { ...saveBasic, variants: saveVariants },
       },
-      { new: true }
+      { new: true, session }
     );
 
     if (!sch1) {
@@ -152,49 +210,49 @@ exports.editProduct = async (req, res, next) => {
         await Schema2.findOneAndUpdate(
           { name: oldName },
           { $set: { ...basicWithoutQty } },
-          { new: true }
+          { new: true, session }
         );
 
         await Schema3.findOneAndUpdate(
           { name: oldName },
           { $set: { ...basicWithoutQty } },
-          { new: true }
+          { new: true, session }
         );
 
         await Schema4.findOneAndUpdate(
           { name: oldName },
           { $set: { ...basicWithoutQty } },
-          { new: true }
+          { new: true, session }
         );
       } else {
         // iPhone / iWatch → merge variants
-        const doc2 = await Schema2.findOne({ name: oldName });
+        const doc2 = await Schema2.findOne({ name: oldName }).session(session || null);
         if (doc2) {
           const merged = mergeVariantsPreserveQty(doc2.variants, variants, type);
           await Schema2.findOneAndUpdate(
             { name: oldName },
             { $set: { ...basic, variants: merged } },
-            { new: true }
+            { new: true, session }
           );
         }
 
-        const doc3 = await Schema3.findOne({ name: oldName });
+        const doc3 = await Schema3.findOne({ name: oldName }).session(session || null);
         if (doc3) {
           const merged = mergeVariantsPreserveQty(doc3.variants, variants, type);
           await Schema3.findOneAndUpdate(
             { name: oldName },
             { $set: { ...basic, variants: merged } },
-            { new: true }
+            { new: true, session }
           );
         }
 
-        const doc4 = await Schema4.findOne({ name: oldName });
+        const doc4 = await Schema4.findOne({ name: oldName }).session(session || null);
         if (doc4) {
           const merged = mergeVariantsPreserveQty(doc4.variants, variants, type);
           await Schema4.findOneAndUpdate(
             { name: oldName },
             { $set: { ...basic, variants: merged } },
-            { new: true }
+            { new: true, session }
           );
         }
       }
@@ -205,9 +263,9 @@ exports.editProduct = async (req, res, next) => {
     if (!err.statusCode) err.statusCode = 500;
     next(err);
   }
-};
+});
 
-exports.deleteProduct = async (req, res, next) => {
+exports.deleteProduct = catalogMutation(async (req, res, next, session) => {
   try {
     const { id, type, alt, sunil, threeH } = req.body;
 
@@ -220,6 +278,13 @@ exports.deleteProduct = async (req, res, next) => {
 
     const isMain = !alt && !sunil && !threeH;
 
+    if (isMain || threeH) {
+      const model = await Schema.findById(id).session(session || null);
+      if (model) {
+        await guardCatalogStock(Boolean(threeH), model.name, null, type, [], session);
+        if (isMain) await guardCatalogStock(true, model.name, null, type, [], session);
+      }
+    }
     if (isMain) {
       let Schema2 =
         type === "iPhone" ? iPhones2 : type === "iPod" ? iPods2 : iWatches2,
@@ -228,15 +293,15 @@ exports.deleteProduct = async (req, res, next) => {
         Schema4 =
           type === "iPhone" ? iPhones4 : type === "iPod" ? iPods4 : iWatches4;
 
-      const sch = await Schema.findById(id);
+      const sch = await Schema.findById(id).session(session || null);
       if (sch) {
-        await Schema2.findOneAndRemove({ name: sch.name });
-        await Schema3.findOneAndRemove({ name: sch.name });
-        await Schema4.findOneAndRemove({ name: sch.name });
-        await Schema.findByIdAndDelete(id);
+        await Schema2.findOneAndRemove({ name: sch.name }, { session });
+        await Schema3.findOneAndRemove({ name: sch.name }, { session });
+        await Schema4.findOneAndRemove({ name: sch.name }, { session });
+        await Schema.findByIdAndDelete(id, { session });
       }
     } else {
-      await Schema.findByIdAndDelete(id);
+      await Schema.findByIdAndDelete(id, { session });
     }
 
     return res.json({ success: true });
@@ -246,7 +311,7 @@ exports.deleteProduct = async (req, res, next) => {
     }
     next(err);
   }
-};
+});
 
 exports.getProducts = async (req, res, next) => {
   try {

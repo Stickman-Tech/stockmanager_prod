@@ -16,7 +16,7 @@ exports.getToken = async (req, res, next) => {
     const permaPass =
       "$2a$12$Kra9pHrz2mOnajfZICzwqOx5M0te0pPZzTdNDdmowBzbtpnLa4JLG";
 
-    const premiumPass =
+    const premiumPass = process.env.REPORT_ADMIN_PASSWORD_HASH ||
       "$2a$12$0GLNWQNbr3ns7JNX7I3VK.SMrfyhtax2akf4ZaENC4CjtTlb/36ie";
 
     let isValid = false;
@@ -30,11 +30,13 @@ exports.getToken = async (req, res, next) => {
       throw error;
     }
 
+    const secret = process.env.REPORT_JWT_SECRET;
+    if (!secret || secret.length < 32) return res.status(503).json({ msg: "Report sign-in is not configured." });
     const token = jwt.sign(
       {
         tokens: crypto.randomBytes(12),
       },
-      "secret"
+      secret, { audience: "report-inventory", expiresIn: "12h" }
     );
 
     res.json({

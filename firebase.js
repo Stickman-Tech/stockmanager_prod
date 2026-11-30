@@ -1,3 +1,11 @@
+if (process.env.INVENTORY_LOCAL_TEST === "true") {
+  process.env.FIRESTORE_EMULATOR_HOST ||= "127.0.0.1:27149";
+  process.env.FIREBASE_STORAGE_EMULATOR_HOST ||= "127.0.0.1:27150";
+  if (![process.env.FIRESTORE_EMULATOR_HOST, process.env.FIREBASE_STORAGE_EMULATOR_HOST]
+    .every((host) => /^127\.0\.0\.1:\d+$/.test(host))) {
+    throw new Error("Inventory fixtures require loopback Firebase emulators.");
+  }
+}
 const admin = require("firebase-admin");
 
 const serviceAccount = {

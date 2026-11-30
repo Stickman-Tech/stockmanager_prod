@@ -244,32 +244,32 @@ exports.subStock = async (req, res, next) => {
   }
 };
 
-exports.getHistory = (req, res, next) => {
-  const alt = req.query.alt;
-  const sunil = req.query.sunil;
-  const threeH = req.query.threeH;
-  let Inventory = getSchema(sunil, alt, threeH, 4);
+exports.getHistory = async (req, res, next) => {
+  const alt = req.query.alt === "true" || req.query.alt === true;
+  const sunil = req.query.sunil === "true" || req.query.sunil === true;
+  const threeH = req.query.threeH === "true" || req.query.threeH === true;
 
   const gteDate = new Date(req.query.gte);
   const lteDate = new Date(req.query.lte);
-  const adjLteDate = lteDate.setMilliseconds(86340000);
+  const adjLteDate = new Date(lteDate.setMilliseconds(86340000));
 
-  let schema = threeH ? Inventory4 : sunil ? Inventory3 : alt ? Inventory2 : Inventory1
+  const schema = threeH ? Inventory4 : sunil ? Inventory3 : alt ? Inventory2 : Inventory1;
 
-  schema.find({
-    dateAdded: {
-      $gte: gteDate,
-      $lt: new Date(adjLteDate),
-    },
-  })
-    .sort({ dateAdded: -1 })
-    .then((result) => {
-      res.json(result);
+  try {
+    const legacyRows = await schema.find({
+      dateAdded: {
+        $gte: gteDate,
+        $lt: adjLteDate,
+      },
     })
-    .catch((err) => {
-      if (!err.statusCode) {
-        err.statusCode = 500;
-      }
-      next(err);
-    });
+      .sort({ dateAdded: -1 })
+      .lean();
+
+    res.json(legacyRows);
+  } catch (err) {
+    if (!err.statusCode) {
+      err.statusCode = 500;
+    }
+    next(err);
+  }
 };

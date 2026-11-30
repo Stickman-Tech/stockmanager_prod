@@ -1,3 +1,5 @@
+const mongoose = require("mongoose");
+const scan = require("../utils/scan-inventory");
 const ManageItems = require("../models/manage-items");
 const iPhones = require("../models/iPhones");
 const iPods = require("../models/iPods");
@@ -5,6 +7,18 @@ const iWatches = require("../models/iWatches");
 
 exports.syncModels = async (req, res, next) => {
   try {
+    const db = mongoose.connection.db;
+    const useScan = await scan.mode(db) === "scan";
+    const counts = new Map();
+    const key = (name, variant) => JSON.stringify([name, variant || "Default"]);
+    if (useScan) {
+      const available = await scan.collections(db).units.find({ available: true, threeH: false }).toArray();
+      for (const unit of available) {
+        const group = key(unit.name, unit.variant);
+        counts.set(group, (counts.get(group) || 0) + 1);
+      }
+    }
+    const quantity = (name, variant, legacyQuantity) => useScan ? counts.get(key(name, variant)) || 0 : legacyQuantity;
     const iphones = await iPhones.find({}).lean();
 
     const iphoneIds = [],
@@ -30,7 +44,7 @@ exports.syncModels = async (req, res, next) => {
           name: doc?.name,
           link: doc.link,
           variant: d?.storage,
-          quantity: d?.quantity,
+          quantity: quantity(doc.name, d.storage, d.quantity),
         });
       });
     });
@@ -72,7 +86,7 @@ exports.syncModels = async (req, res, next) => {
           name: doc?.name,
           link: doc.link,
           variant: `${d.size} ${d.type}`,
-          quantity: d?.quantity,
+          quantity: quantity(doc.name, `${d.size} - ${d.type}`, d.quantity),
         });
       });
     });
@@ -109,7 +123,7 @@ exports.syncModels = async (req, res, next) => {
         name: doc?.name,
         link: doc.link,
         variant: `default`,
-        quantity: doc?.quantity,
+        quantity: quantity(doc.name, "Default", doc.quantity),
       });
     });
 
