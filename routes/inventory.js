@@ -44,6 +44,8 @@ router.get("/scan-stock-snapshot", isAdmin, async (req, res, next) => {
     next(error);
   }
 });
+router.get("/daily-scan-entries", isAdmin, require("../controllers/operations-reports").scan);
+router.get("/udhar-report", isAdmin, require("../controllers/operations-reports").udhar);
 router.get("/scan-inventory-history", isAdmin, require("../controllers/scan-history"));
 router.get("/get-history", isAdmin, InventoryController.getHistory);
 router.post("/get-token", authController.getToken);

@@ -28,4 +28,6 @@ var orderSchema = mongoose.Schema({
   loanComplete: { type: Boolean, default: false },
 });
 
+orderSchema.index({ order_date: -1, _id: -1 });
+
 module.exports = mongoose.model("Loan", orderSchema);
