@@ -36,4 +36,28 @@ async function getScanPrices(db, orders) {
   return Object.fromEntries(prices);
 }
 
-module.exports = { getScanPrices };
+async function getSecondHandPrices(firestore, orders) {
+  const ids = new Set();
+  for (const order of orders) {
+    for (const line of order.products1 || []) {
+      if ((order.is2H || line?.is2H) && line?.product_id && !line.product_id.includes("/")) {
+        ids.add(line.product_id);
+      }
+    }
+  }
+  if (!ids.size) return {};
+  const purchases = firestore.collection("second_hand_docs");
+  const docs = await firestore.getAll(...Array.from(ids, id => purchases.doc(id)), {
+    fieldMask: ["purchaseAmount"],
+  });
+  const prices = {};
+  for (const doc of docs) {
+    const amount = doc.data()?.purchaseAmount;
+    if (amount != null && amount !== "" && Number.isFinite(Number(amount))) {
+      prices[doc.id] = Number(amount);
+    }
+  }
+  return prices;
+}
+
+module.exports = { getScanPrices, getSecondHandPrices };
