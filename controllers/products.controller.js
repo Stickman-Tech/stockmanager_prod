@@ -894,7 +894,12 @@ exports.getPdfData = async (req, res, next) => {
       isPaid: true,
     });
     if (req.query.alt === "1") {
-      const orders = await query.select("order_date is2H is3H products1.product_id products1.name products1.desc products1.details products1.ctpin products1.price products1.quantity products1.is2H products1.is3H").sort({ order_date: 1 }).lean();
+      const orders = await query.select([
+        "billno order_date is2H is3H total payment_type",
+        "paid_struc.bank paid_struc.card paid_struc.cashfree",
+        "products1.product_id products1.name products1.desc products1.details products1.ctpin",
+        "products1.price products1.quantity products1.is2H products1.is3H products1.product_p",
+      ].join(" ")).sort({ order_date: 1 }).lean();
       const [scanPrices, secondHandPrices] = await Promise.all([
         getScanPrices(mongoose.connection.db, orders),
         getSecondHandPrices(firebaseDb, orders),
